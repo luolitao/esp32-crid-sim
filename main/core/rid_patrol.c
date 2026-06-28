@@ -101,8 +101,10 @@ void rid_patrol_calculate(const patrol_params_t *params,
             double angle = 2.0 * M_PI * t / params->period;
             lat += rad_radius * sin(angle);
             lon += rad_radius * cos(angle);
-            heading = rad_to_deg(angle + M_PI / 2.0);
-            if (heading >= 360.0f) heading -= 360.0f;
+            // 航向归一化
+            float heading_deg = rad_to_deg(angle + M_PI / 2.0);
+            heading = fmodf(heading_deg, 360.0f);
+            if (heading < 0) heading += 360.0f;
             break;
         }
 
@@ -112,10 +114,19 @@ void rid_patrol_calculate(const patrol_params_t *params,
             double y = rad_amplitude * sin(2.0 * angle) / 2.0;
             lat += x;
             lon += y;
-            // 航向近似为轨迹切线方向
             double dx = rad_radius * cos(angle);
             double dy = rad_amplitude * cos(2.0 * angle);
-            heading = rad_to_deg(atan2(dy, dx));
+            float heading_deg = rad_to_deg(atan2(dy, dx));
+            heading = fmodf(heading_deg, 360.0f);
+            if (heading < 0) heading += 360.0f;
+            break;
+        }
+
+        case PATROL_SCENARIO_RANDOM_WALK: {
+            double phase = t * 0.13;
+            lat += 0.00015 * sin(phase * 1.3) + 0.00008 * cos(phase * 0.7);
+            lon += 0.00015 * cos(phase * 0.9) + 0.00008 * sin(phase * 1.1);
+            heading = fmodf(t * 8.0 + params->heading_initial, 360.0f);
             if (heading < 0) heading += 360.0f;
             break;
         }
@@ -132,22 +143,29 @@ void rid_patrol_calculate(const patrol_params_t *params,
             break;
         }
 
-        case PATROL_SCENARIO_RANDOM_WALK: {
-            // 使用正弦和余弦产生确定性伪随机运动
-            double phase = t * 0.13;
-            lat += 0.00015 * sin(phase * 1.3) + 0.00008 * cos(phase * 0.7);
-            lon += 0.00015 * cos(phase * 0.9) + 0.00008 * sin(phase * 1.1);
-            heading = fmod(t * 8.0 + params->heading_initial, 360.0f);
-            break;
-        }
-
         default:
             break;
     }
-
-    if (out_lat) *out_lat = lat;
-    if (out_lon) *out_lon = lon;
-    if (out_heading) *out_heading = heading;
+    
+    if (out_lat) {
+        *out_lat = lat;
+        if (*out_lat > 90.0) *out_lat = 90.0;
+        else if (*out_lat < -90.0) *out_lat = -90.0;
+    }
+    if (out_lon) {
+        *out_lon = lon;
+        double lon = *out_lon;
+        lon = fmod(lon + 180.0, 360.0);
+        if (lon < 0) lon += 360.0;
+        *out_lon = lon - 180.0;
+    }
+    if (out_heading) {
+        *out_heading = heading;
+        float h = *out_heading;
+        h = fmodf(h, 360.0f);
+        if (h < 0) h += 360.0f;
+        *out_heading = h;
+    }
 }
 
 // ==================== 兼容旧接口 ====================

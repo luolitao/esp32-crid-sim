@@ -23,6 +23,9 @@ void write_le32_u32(uint8_t *buf, uint32_t val) {
 }
 
 uint8_t encode_direction(float deg, bool *is_west) {
+    // 先归一化到 [0, 360)
+    deg = fmodf(deg, 360.0f);
+    if (deg < 0) deg += 360.0f;
     if (deg < 0.0f || deg >= 360.0f) {
         if (is_west) *is_west = false;
         return 255; // Invalid
@@ -67,4 +70,13 @@ uint16_t encode_altitude(float m) {
 uint16_t encode_timestamp(float sec) {
     if (sec >= 3600.0f || sec < 0.0f) return 0xFFFF;
     return (uint16_t)roundf(sec * 10.0f);
+}
+
+uint8_t encode_track_angle(float deg) {
+    deg = fmodf(deg, 360.0f);
+    if (deg < 0) deg += 360.0f;
+    if (deg < 0.0f || deg >= 360.0f) return 255;
+    uint8_t val = (uint8_t)round(deg);
+    // if (val >= 360) val = 0;
+    return val;
 }

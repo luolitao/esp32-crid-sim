@@ -14,34 +14,42 @@ static int32_t encode_latlon(double deg) {
     return (int32_t)round(deg * 1e7);
 }
 
-// 编码高度: 0.5m/LSB, 偏移 -1000m
-static uint16_t encode_altitude(float m) {
-    if (m < -1000.0f) return 0x0000;
-    if (m > 31767.5f) return 0x0000;
-    return (uint16_t)round((m + 1000.0f) * 2.0f);
-}
-
-// 编码航迹角: 1度/LSB, 0-359, 255=无效
-static uint8_t encode_track_angle(float deg) {
-    if (deg < 0.0f || deg >= 360.0f) return 255;
-    uint8_t val = (uint8_t)round(deg);
-    // if (val >= 360) val = 0;
+// 编码航迹角: 0.1°/LSB, 0-3599, 无效=0xFFFF
+static uint16_t encode_track_angle_gb46750(float deg) {
+    if (deg < 0.0f || deg >= 360.0f) return 0xFFFF;
+    // 归一化到 [0,360)
+    deg = fmodf(deg, 360.0f);
+    if (deg < 0) deg += 360.0f;
+    uint16_t val = (uint16_t)(deg * 10.0f + 0.5f); // 四舍五入
+    if (val > 3599) val = 3599;
     return val;
 }
 
-// 编码地速: 0.25m/s/LSB, 0-254.25m/s, 255=无效
-static uint8_t encode_ground_speed(float ms) {
-    if (ms < 0.0f || ms > 254.25f) return 255;
-    return (uint8_t)round(ms * 4.0f);
+// 编码地速: 0.1m/s/LSB, 0-6553.5 m/s, 无效=0xFFFF
+static uint16_t encode_ground_speed_gb46750(float ms) {
+    if (ms < 0.0f) return 0xFFFF;
+    if (ms > 6553.5f) return 0xFFFF; // 超出最大范围
+    uint16_t val = (uint16_t)(ms * 10.0f + 0.5f);
+    return val;
 }
 
-// 编码垂直速度: 0.25m/s/LSB, 偏移 +63, 1-187, 255=无效
-static uint8_t encode_vert_speed(float ms) {
-    if (ms < -62.0f || ms > 62.0f) return 255;
-    int16_t val = (int16_t)round(ms * 4.0f + 63.0f);
-    if (val < 1) val = 1;
-    if (val > 187) val = 187;
-    return (uint8_t)val;
+// 编码垂直速度: 0.5m/s/LSB, 1字节, bit7=符号(0上升,1下降), bit6-0=速度×2
+static uint8_t encode_vert_speed_gb46750(float ms) {
+    if (ms < -62.0f || ms > 62.0f) return 0xFF;
+    bool is_down = (ms < 0);
+    float abs_speed = fabsf(ms);
+    uint8_t val = (uint8_t)(abs_speed * 2.0f + 0.5f);
+    if (val > 127) val = 127;
+    if (is_down) val |= 0x80;
+    return val;
+}
+
+static uint16_t encode_altitude_gb46750(float m) {
+    if (m < -1000.0f || m > 31767.5f) return 0x0000;  // 无效
+    float val = (m + 1000.0f) * 2.0f;
+    if (val < 0.0f) val = 0.0f;
+    if (val > 65535.0f) val = 65535.0f;
+    return (uint16_t)roundf(val);
 }
 
 // 编码时间戳: 自 2019-01-01 00:00:00 UTC 的秒数
@@ -55,6 +63,8 @@ static uint32_t encode_timestamp(void) {
 static gb_ts_acc_t get_ts_acc(void) {
     return GB_TS_ACC_LTE_200MS;
 }
+
+
 
 // ==================== 标志位自动计算 ====================
 
@@ -176,7 +186,7 @@ int gb46750_encode(const gb46750_data_t *data, uint8_t *out, size_t max_len) {
 
     if (local.flag_byte1 & GB_FLAG_BYTE1_GCS_ALT) {
         if (pos + 2 > max_len) return -1;
-        uint16_t alt = encode_altitude(local.gcs_altitude);
+        uint16_t alt = encode_altitude_gb46750(local.gcs_altitude);
         memcpy(out + pos, &alt, 2);
         pos += 2;
     }
@@ -192,37 +202,41 @@ int gb46750_encode(const gb46750_data_t *data, uint8_t *out, size_t max_len) {
     }
 
     if (local.flag_byte2 & GB_FLAG_BYTE2_TRACK) {
-        if (pos + 1 > max_len) return -1;
-        out[pos++] = encode_track_angle(local.track_angle);
+        if (pos + 2 > max_len) return -1;
+        uint16_t track = encode_track_angle_gb46750(local.track_angle);
+        memcpy(out + pos, &track, 2);  // 小端序
+        pos += 2;
     }
 
     if (local.flag_byte2 & GB_FLAG_BYTE2_GROUND_SPEED) {
-        if (pos + 1 > max_len) return -1;
-        out[pos++] = encode_ground_speed(local.ground_speed);
+        if (pos + 2 > max_len) return -1;
+        uint16_t speed = encode_ground_speed_gb46750(local.ground_speed);
+        memcpy(out + pos, &speed, 2);
+        pos += 2;
     }
 
     if (local.flag_byte2 & GB_FLAG_BYTE2_REL_ALT) {
         if (pos + 2 > max_len) return -1;
-        uint16_t alt = encode_altitude(local.rel_altitude);
+        uint16_t alt = encode_altitude_gb46750(local.rel_altitude);
         memcpy(out + pos, &alt, 2);
         pos += 2;
     }
 
     if (local.flag_byte2 & GB_FLAG_BYTE2_VERT_SPEED) {
         if (pos + 1 > max_len) return -1;
-        out[pos++] = encode_vert_speed(local.vert_speed);
+        out[pos++] = encode_vert_speed_gb46750(local.vert_speed);
     }
 
     if (local.flag_byte2 & GB_FLAG_BYTE2_GEO_ALT) {
         if (pos + 2 > max_len) return -1;
-        uint16_t alt = encode_altitude(local.geo_altitude);
+        uint16_t alt = encode_altitude_gb46750(local.geo_altitude);
         memcpy(out + pos, &alt, 2);
         pos += 2;
     }
 
     if (local.flag_byte2 & GB_FLAG_BYTE2_BARO_ALT) {
         if (pos + 2 > max_len) return -1;
-        uint16_t alt = encode_altitude(local.baro_altitude);
+        uint16_t alt = encode_altitude_gb46750(local.baro_altitude);
         memcpy(out + pos, &alt, 2);
         pos += 2;
     }
