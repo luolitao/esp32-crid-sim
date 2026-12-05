@@ -13,26 +13,29 @@ h3{color:#aaa;margin:20px 0 10px;border-bottom:1px solid #333;padding-bottom:8px
 .card{background:#16213e;border-radius:12px;padding:20px;margin-bottom:20px;box-shadow:0 4px 12px rgba(0,0,0,0.3)}
 .nav-links a{color:#0d6efd;text-decoration:none;margin-right:20px;font-weight:bold}
 .nav-links a:hover{text-decoration:underline}
-.instance-card{background:#0f3460;border-radius:8px;padding:16px;margin:12px 0;border-left:4px solid #e94560}
-.instance-card .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
-.instance-card input,select{width:100%;padding:6px 8px;border-radius:4px;border:1px solid #555;background:#1a1a2e;color:#fff;font-size:14px}
+.partition-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+.partition-card{background:#0f3460;border-radius:8px;padding:14px;border-left:4px solid #555}
+.partition-card.running{border-left-color:#198754}
+.partition-card.boot{border-left-color:#ffc107}
+.partition-card .title{font-weight:bold;font-size:1.1em;margin-bottom:6px}
+.partition-card .detail{font-size:0.9em;color:#aaa;margin:2px 0}
+.partition-card .highlight{color:#fff}
+.ota-upload{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.ota-upload input[type=file]{background:#222;padding:6px;border-radius:4px;color:#fff}
 .btn{padding:6px 14px;border:none;border-radius:6px;cursor:pointer;font-weight:600;transition:0.2s}
 .btn-primary{background:#0d6efd;color:#fff}
 .btn-success{background:#198754;color:#fff}
 .btn-warning{background:#ffc107;color:#000}
 .btn-danger{background:#dc3545;color:#fff}
 .btn-sm{padding:4px 12px;font-size:0.85em}
-.actions{margin-top:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.status-msg{font-size:0.9em;margin-left:12px}
-/* ... 已有样式 ... */
-.info-table td { padding: 4px 12px; }
-.actions { margin-top: 20px; }
-.actions button { margin-right: 10px; }
+.btn:disabled{opacity:0.5;cursor:not-allowed}
+.actions{margin-top:16px;display:flex;gap:12px;flex-wrap:wrap}
+.status-msg{font-size:0.95em;margin-left:12px}
 </style>
 </head>
 <body>
 <div class="container">
-  <h1>📦 固件升级 (OTA)</h1>
+  <h1>📦 OTA 升级</h1>
   <div class="nav-links">
     <a href="/">📊 状态</a>
     <a href="/config.html">⚙️ 配置</a>
@@ -40,9 +43,9 @@ h3{color:#aaa;margin:20px 0 10px;border-bottom:1px solid #333;padding-bottom:8px
   </div>
 
   <div class="card">
-  <h3>📋 分区信息</h3>
-  <div id="otaInfo" style="display:flex; gap:20px; flex-wrap:wrap;"></div>
-</div>
+    <h3>📋 分区信息</h3>
+    <div id="otaInfo" class="partition-grid"></div>
+  </div>
 
   <div class="card">
     <h3>📤 上传新固件</h3>
@@ -62,35 +65,38 @@ h3{color:#aaa;margin:20px 0 10px;border-bottom:1px solid #333;padding-bottom:8px
 </div>
 
 <script>
-// 获取并显示 OTA 信息
+async function fetchJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
 async function loadOtaInfo() {
   try {
-    const res = await fetch('/api/ota/info');
-    if (!res.ok) throw new Error('Failed to fetch');
-    const data = await res.json();
+    const data = await fetchJson('/api/ota/info');
     const container = document.getElementById('otaInfo');
-    let html = '<div style="display:flex; gap:20px; flex-wrap:wrap;">';
-    data.partitions.forEach(part => {
-      html += `
-        <div style="border:1px solid #555; border-radius:8px; padding:12px; background:#16213e; flex:1; min-width:200px;">
-          <h4>${part.label}</h4>
-          <div>大小: ${(part.size/1024).toFixed(1)} KB</div>
-          <div style="color:${part.is_running?'#198754':'#aaa'}">${part.is_running?'✅ 当前运行':''}</div>
-          <div style="color:${part.is_boot?'#ffc107':'#aaa'}">${part.is_boot?'🔜 下次启动':''}</div>
-        </div>
-      `;
-    });
-    html += '</div>';
-    container.innerHTML = html;
+    if (!data.partitions || !data.partitions.length) {
+      container.innerHTML = '<p>无分区信息</p>';
+      return;
+    }
+    container.innerHTML = data.partitions.map(p => `
+      <div class="partition-card ${p.is_running ? 'running' : ''} ${p.is_boot ? 'boot' : ''}">
+        <div class="title">${p.label}</div>
+        <div class="detail">版本: <span class="highlight">${p.version || '无'}</span></div>
+        <div class="detail">编译: ${p.compile_time || '无'}</div>
+        <div class="detail">大小: ${(p.size/1024).toFixed(1)} KB</div>
+        <div class="detail" style="color:${p.is_running ? '#198754' : '#aaa'}">${p.is_running ? '✅ 当前运行' : ''}</div>
+        <div class="detail" style="color:${p.is_boot ? '#ffc107' : '#aaa'}">${p.is_boot ? '🔜 下次启动' : ''}</div>
+      </div>
+    `).join('');
   } catch(e) {
-    document.getElementById('otaInfo').innerHTML = '<span style="color:#dc3545">加载信息失败</span>';
+    document.getElementById('otaInfo').innerHTML = '<p style="color:#dc3545">加载失败</p>';
   }
 }
 
 // 上传固件
 document.getElementById('otaUpload').onclick = async () => {
-  const fileInput = document.getElementById('otaFile');
-  const file = fileInput.files[0];
+  const file = document.getElementById('otaFile').files[0];
   if (!file) return alert('请选择固件文件');
   const st = document.getElementById('otaStatus');
   const btn = document.getElementById('otaUpload');
@@ -107,9 +113,9 @@ document.getElementById('otaUpload').onclick = async () => {
       st.textContent = '✅ 上传成功';
       st.style.color = '#198754';
       resultDiv.innerHTML = `
-        <p>分区: ${json.partition}</p>
-        <p>版本: ${json.version}</p>
-        <p>大小: ${(json.size/1024).toFixed(1)} KB</p>
+        <p>分区: ${json.partition || '未知'}</p>
+        <p>版本: ${json.version || '未知'}</p>
+        <p>大小: ${(json.size/1024).toFixed(1) || 0} KB</p>
         <p>状态: ${json.status}</p>
       `;
       loadOtaInfo();
@@ -130,8 +136,7 @@ document.getElementById('otaSwitch').onclick = async () => {
   st.textContent = '切换中...';
   st.style.color = '#ffc107';
   try {
-    // 获取上传的分区名
-    const info = await fetch('/api/ota/info').then(r => r.json());
+    const info = await fetchJson('/api/ota/info');
     if (!info.uploaded_partition) {
       st.textContent = '❌ 没有已上传的固件';
       st.style.color = '#dc3545';
@@ -160,10 +165,8 @@ document.getElementById('otaReboot').onclick = async () => {
   st.style.color = '#ffc107';
   try {
     await fetch('/api/ota/reboot', { method: 'POST' });
-    // 设备将重启，无法收到响应
     st.textContent = '设备正在重启...';
   } catch(e) {
-    // 连接断开是预期的
     st.textContent = '设备已重启';
     st.style.color = '#198754';
   }

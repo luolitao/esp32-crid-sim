@@ -6,7 +6,7 @@
 #include "esp_netif.h"
 #include "nvs_flash.h"
 #include "esp_log.h"
-#include "esp_mac.h"          // 新增，提供 esp_base_mac_addr_set
+#include "esp_mac.h"
 
 #include "rid_config.h"
 #include "rid_wifi.h"
@@ -16,6 +16,30 @@
 
 static const char *TAG = "RID_MAIN";
 
+static void ensure_instance_for_standard(rid_standard_t standard, const char *default_uas_id) {
+    drone_instance_t *inst = rid_manager_get_instance_by_standard(standard);
+    if (inst) {
+        ESP_LOGI(TAG, "Instance for standard %d already exists, ID=%u", standard, inst->id);
+        return;
+    }
+    rid_config_t default_config;
+    rid_config_init_default(&default_config);
+    strncpy(default_config.uas_id, default_uas_id, sizeof(default_config.uas_id)-1);
+    default_config.uas_id[sizeof(default_config.uas_id)-1] = '\0';
+    // 针对 GB46750 设置特有字段
+    if (standard == RID_STANDARD_GB46750) {
+        default_config.reg_mark[0] = '\0';
+        default_config.op_category = 1;
+        default_config.ua_class = 1;
+    }
+    uint32_t id;
+    esp_err_t ret = rid_manager_create(standard, &default_config, &id);
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "Created default instance for standard %d, ID=%u", standard, id);
+    } else {
+        ESP_LOGE(TAG, "Failed to create default instance for standard %d: %s", standard, esp_err_to_name(ret));
+    }
+}
 
 void app_main(void) {
     ESP_LOGI(TAG, "=== ESP32 Multi-Standard Remote ID Simulator ===");
@@ -26,7 +50,7 @@ void app_main(void) {
         return;
     }
 
-    // 预打开实例 NVS 命名空间（确保可用）
+    // 确保实例 NVS 命名空间可用
     nvs_handle_t handle;
     ret = nvs_open("rid_inst", NVS_READWRITE, &handle);
     if (ret == ESP_OK) {
@@ -36,6 +60,7 @@ void app_main(void) {
         ESP_LOGW(TAG, "nvs_open rid_inst: %s, will retry later", esp_err_to_name(ret));
     }
 
+    // 加载全局配置
     ret = rid_nvs_load_config(&g_rid_config);
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "Failed to load config, using defaults");
@@ -45,63 +70,50 @@ void app_main(void) {
 
     ret = rid_manager_load_all();
     if (ret == ESP_ERR_INVALID_VERSION) {
-        ESP_LOGW(TAG, "NVS data version mismatch, resetting and creating default instance");
-        // 擦除 NVS 键值（已在 load_all 中擦除，但为了保险，再擦一次）
-        nvs_handle_t handle;
+        ESP_LOGW(TAG, "NVS data version mismatch, resetting");
+        // 擦除实例键
         if (nvs_open("rid_inst", NVS_READWRITE, &handle) == ESP_OK) {
             nvs_erase_key(handle, "inst_list");
             nvs_commit(handle);
             nvs_close(handle);
         }
         // 创建默认实例
-        rid_config_t default_config;
-        rid_config_init_default(&default_config);
-        // 设置初始位置等...
-        default_config.latitude = (float)g_rid_config.init_lat;
-        default_config.longitude = (float)g_rid_config.init_lon;
-        default_config.speed_horizontal = g_rid_config.speed;
-        default_config.patrol_speed = g_rid_config.speed;
-       
-        uint32_t id;
-        ret = rid_manager_create(RID_STANDARD_GB42590, &default_config, &id);
-        if (ret == ESP_OK) {
-            rid_manager_start(id);
-            ret = rid_manager_save_all();
-            if (ret != ESP_OK) {
-                ESP_LOGE(TAG, "Save failed: %s", esp_err_to_name(ret));
-            } else {
-                ESP_LOGI(TAG, "Default instance saved");
-            }
-        } else {
-            ESP_LOGE(TAG, "Create instance failed: %s", esp_err_to_name(ret));
+        const char *ids[] = {"GB42590-001", "ASTM-001", "GB46750-001"};
+        rid_standard_t stds[] = {RID_STANDARD_GB42590, RID_STANDARD_ASTM, RID_STANDARD_GB46750};
+        for (int i = 0; i < 3; i++) {
+            ensure_instance_for_standard(stds[i], ids[i]);
         }
-        ESP_LOGI(TAG, "Default instance created and saved");
+        rid_manager_save_all();
     } else if (ret == ESP_ERR_NOT_FOUND) {
-        // 无数据，同样创建默认实例
-        // 没有存储的实例，创建默认
-        ESP_LOGW(TAG, "No instances stored, creating default");
-        rid_config_t default_config;
-        rid_config_init_default(&default_config);
-        // ...
+        ESP_LOGW(TAG, "No instances stored, creating defaults");
+        const char *ids[] = {"GB42590-001", "ASTM-001", "GB46750-001"};
+        rid_standard_t stds[] = {RID_STANDARD_GB42590, RID_STANDARD_ASTM, RID_STANDARD_GB46750};
+        for (int i = 0; i < 3; i++) {
+            ensure_instance_for_standard(stds[i], ids[i]);
+        }
+        rid_manager_save_all();
     } else if (ret != ESP_OK) {
         ESP_LOGE(TAG, "load_all failed: %s", esp_err_to_name(ret));
     } else {
         ESP_LOGI(TAG, "Instances loaded successfully");
-        // 查找第一个 active 实例并启动（实际上启动函数会停止其他）
-        drone_instance_t *inst = rid_manager_get_first();
-        while (inst) {
-            if (inst->active) {
-                rid_manager_start(inst->id);
-                break;
-            }
-            inst = inst->next;
+    }
+
+    // 激活第一个 active 实例，若无则激活 GB42590
+    drone_instance_t *active = NULL;
+    rid_standard_t stds[] = {RID_STANDARD_GB42590, RID_STANDARD_ASTM, RID_STANDARD_GB46750};
+    for (int i = 0; i < 3; i++) {
+        drone_instance_t *inst = rid_manager_get_instance_by_standard(stds[i]);
+        if (inst && inst->active) {
+            active = inst;
+            break;
         }
-        if (!inst) {
-            // 如果没有 active 实例，启动第一个
-            inst = rid_manager_get_first();
-            if (inst) {
-                rid_manager_start(inst->id);
-            }
+    }
+    if (active) {
+        rid_manager_start(active->id);
+    } else {
+        drone_instance_t *gb42590 = rid_manager_get_instance_by_standard(RID_STANDARD_GB42590);
+        if (gb42590) {
+            rid_manager_start(gb42590->id);
         }
     }
 
@@ -115,6 +127,7 @@ void app_main(void) {
         return;
     }
 
+    // 启动 Web OTA 和调度器
     rid_web_ota_init();
     rid_ota_auto_confirm();
     rid_manager_start_dispatcher();

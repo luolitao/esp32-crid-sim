@@ -46,9 +46,13 @@ uint8_t encode_speed_h(float ms) {
     return (uint8_t)roundf(ms * 4.0f);
 }
 
+// ASTM/GB42590 垂直速度编码: 0.5 m/s/LSB, 无偏移, 无效=127
 int8_t encode_speed_v(float ms) {
-    if (ms < -31.75f || ms > 31.75f) return 127;
-    return (int8_t)roundf(ms * 4.0f);
+    if (ms < -62.0f || ms > 62.0f) return 127;  // 无效
+    int16_t val = (int16_t)roundf(ms * 2.0f);
+    if (val < -124) val = -124;
+    if (val > 124) val = 124;
+    return (int8_t)val;
 }
 
 int32_t encode_lat_lon(double deg, bool is_lat) {

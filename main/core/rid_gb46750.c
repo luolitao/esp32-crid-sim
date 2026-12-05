@@ -5,6 +5,9 @@
 #include <math.h>
 #include <time.h>
 #include <sys/time.h>
+#include "esp_log.h"
+
+static const char *TAG = "RID_GB46750";
 
 // ==================== 辅助编码函数 ====================
 
@@ -33,12 +36,12 @@ static uint16_t encode_ground_speed_gb46750(float ms) {
     return val;
 }
 
-// 编码垂直速度: 0.5m/s/LSB, 1字节, bit7=符号(0上升,1下降), bit6-0=速度×2
+// GB46750 垂直速度编码: bit7 符号位, 低7位速度×2, 单位0.5m/s, 无效=0xFF
 static uint8_t encode_vert_speed_gb46750(float ms) {
     if (ms < -62.0f || ms > 62.0f) return 0xFF;
     bool is_down = (ms < 0);
     float abs_speed = fabsf(ms);
-    uint8_t val = (uint8_t)(abs_speed * 2.0f + 0.5f);
+    uint8_t val = (uint8_t)(abs_speed * 2.0f);
     if (val > 127) val = 127;
     if (is_down) val |= 0x80;
     return val;
@@ -91,13 +94,11 @@ static void gb46750_calc_flags(gb46750_data_t *data) {
     f2 |= GB_FLAG_BYTE2_GROUND_SPEED;   // 010 地速
     f2 |= GB_FLAG_BYTE2_GEO_ALT;        // 013 大地高度
     f2 |= GB_FLAG_BYTE2_EXT;            // 扩展标志位
+    f2 |= GB_FLAG_BYTE2_VERT_SPEED;
 
     // 字节2可选: 相对高度 (011), 垂直速度 (012), 气压高度 (014)
     if (data->rel_altitude != 0.0f || data->rel_altitude > -1000.0f) {
         f2 |= GB_FLAG_BYTE2_REL_ALT;
-    }
-    if (data->vert_speed != 0.0f) {
-        f2 |= GB_FLAG_BYTE2_VERT_SPEED;
     }
     if (data->baro_altitude != 0.0f || data->baro_altitude > -1000.0f) {
         f2 |= GB_FLAG_BYTE2_BARO_ALT;
@@ -222,10 +223,12 @@ int gb46750_encode(const gb46750_data_t *data, uint8_t *out, size_t max_len) {
         pos += 2;
     }
 
+    
     if (local.flag_byte2 & GB_FLAG_BYTE2_VERT_SPEED) {
+        // ESP_LOGI(TAG, "编码垂直地速: %f", local.vert_speed);        
         if (pos + 1 > max_len) return -1;
         out[pos++] = encode_vert_speed_gb46750(local.vert_speed);
-    }
+    } // else ESP_LOGI(TAG, "未编码垂直地速%f", local.vert_speed);
 
     if (local.flag_byte2 & GB_FLAG_BYTE2_GEO_ALT) {
         if (pos + 2 > max_len) return -1;

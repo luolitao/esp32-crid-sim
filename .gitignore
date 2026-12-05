@@ -3,7 +3,7 @@
 .vscode/
 
 build/
-managed_componts/
+managed_components/
 
 .DS_Store
 .clangd

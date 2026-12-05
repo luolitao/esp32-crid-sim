@@ -1,4 +1,5 @@
 #include "rid_messages.h"
+#include "rid_config.h"
 #include "rid_utils.h"
 #include "rid_standard.h"
 #include "rid_gb46750.h"
@@ -71,14 +72,13 @@ void rid_encode_system(const rid_config_t *config, uint8_t *out) {
     int32_t lon = encode_lat_lon(config->operator_lon, false);
     write_le32(out + 2, lat);
     write_le32(out + 6, lon);
-    
-    write_le16(out + 10, 1);
-    out[12] = 0x64; // 100m
-    
-    uint16_t ceiling = encode_altitude(100.0f);
-    uint16_t floor = encode_altitude(50.0f);
+
+    write_le16(out + 10, config->area_count);
+    out[12] = config->area_radius;
+    uint16_t ceiling = encode_altitude(config->area_ceiling);
+    uint16_t floor = encode_altitude(config->area_floor);
     write_le16(out + 13, ceiling);
-    write_le16(out + 15, floor);
+    write_le16(out + 15, floor);     
     
     out[17] = (config->category_eu & 0x0F) | ((config->class_eu & 0x0F) << 4);
     uint16_t op_alt = encode_altitude(config->operator_alt);

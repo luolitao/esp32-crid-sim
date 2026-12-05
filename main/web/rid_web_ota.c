@@ -1,19 +1,17 @@
-// rid_web_ota.c 完整修正版（纯 C，移除 lambda，修正 API 路由参数解析）
 #include "sdkconfig.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
+#include <time.h>
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "cJSON.h"
-#include "esp_app_desc.h"   // 用于固件版本
+#include "esp_app_desc.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
-#include <time.h>
-
 #include "rid_web_ota.h"
 #include "rid_config.h"
 #include "rid_ota.h"
@@ -23,14 +21,69 @@
 #include "rid_auth.h"
 #include "rid_static.h"
 
-#define FIRMWARE_VERSION "v1.0.0-" __DATE__ " " __TIME__
-
 static const char *TAG = "RID_WEB_OTA";
 static httpd_handle_t s_server = NULL;
 static volatile bool s_ota_in_progress = false;
 
+static void reboot_delay_task(void *arg) {
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    esp_restart();
+}
 
-// -------------------- 全局配置（兼容旧接口） --------------------
+void print_partition_size(void) {
+    const esp_partition_t *partition = esp_ota_get_running_partition();
+    if (partition) {
+        ESP_LOGI("TAG", "Running partition: %s", partition->label);
+        ESP_LOGI("TAG", "Partition size: %d bytes (%.2f KB)", 
+                 partition->size, partition->size / 1024.0f);
+    }
+}
+
+void print_firmware_info(void) {
+    const esp_app_desc_t *app_desc = esp_app_get_description();
+    ESP_LOGI("TAG", "Project Name: %s", app_desc->project_name);
+    ESP_LOGI("TAG", "Firmware Version: %s", app_desc->version);
+    ESP_LOGI("TAG", "Compile Date: %s", app_desc->date);
+    ESP_LOGI("TAG", "Compile Time: %s", app_desc->time);
+    ESP_LOGI("TAG", "IDF Version: %s", app_desc->idf_ver);
+}
+
+// ==================== 系统信息 API ====================
+static esp_err_t sysinfo_get_handler(httpd_req_t *req) {
+    rid_sys_info_t info;
+    rid_get_sys_info(&info);
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "Chip", info.chip_model);
+    cJSON_AddStringToObject(root, "Flash", info.flash_size);
+    cJSON_AddStringToObject(root, "MAC", info.mac_addr);
+    cJSON_AddNumberToObject(root, "Uptime (s)", info.uptime_sec);
+    cJSON_AddStringToObject(root, "System Time", info.sys_time);
+    cJSON_AddNumberToObject(root, "Free Heap", info.free_heap);
+    cJSON_AddStringToObject(root, "Partition", info.partition_name);
+
+    // 新增：固件信息
+    const esp_app_desc_t *app_desc = esp_app_get_description();
+    if (app_desc) {
+        cJSON_AddStringToObject(root, "Project", app_desc->project_name);
+        cJSON_AddStringToObject(root, "Firmware Version", app_desc->version);
+        cJSON_AddStringToObject(root, "Compile Date", app_desc->date);
+        cJSON_AddStringToObject(root, "Compile Time", app_desc->time);
+        cJSON_AddStringToObject(root, "IDF Version", app_desc->idf_ver);
+    }
+    const esp_partition_t *part = esp_ota_get_running_partition();
+    if (part) {
+        cJSON_AddNumberToObject(root, "Partition Size (KB)", part->size / 1024);
+    }
+
+    char *json = cJSON_Print(root);
+    cJSON_Delete(root);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t ret = httpd_resp_sendstr(req, json);
+    free(json);
+    return ret;
+}
+
+// ==================== 全局配置（兼容旧接口） ====================
 static esp_err_t config_post_handler(httpd_req_t *req) {
     if (!validate_auth(req)) {
         httpd_resp_set_status(req, "401 Unauthorized");
@@ -38,51 +91,56 @@ static esp_err_t config_post_handler(httpd_req_t *req) {
         return httpd_resp_sendstr(req, "Unauthorized");
     }
     char buf[64];
-    int received = httpd_req_recv(req, buf, sizeof(buf) - 1);
+    int received = httpd_req_recv(req, buf, sizeof(buf)-1);
     if (received <= 0) {
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, "Empty body");
     }
     buf[received] = '\0';
-    double lat = 0, lon = 0;
-    int mode = 0;
+    double lat, lon;
+    int mode;
     if (sscanf(buf, "%lf,%lf,%d", &lat, &lon, &mode) != 3) {
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, "Invalid format");
     }
-    if (mode < 0 || mode >= FLIGHT_MODE_MAX) {
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "Invalid mode");
-    }
-    // 更新全局配置（仅示例，实际应更新实例）
-    // 这里我们更新第一个实例（如果有）
-    drone_instance_t *inst = rid_manager_get_first();
+    // 更新 GB42590 实例的位置（简单处理）
+    drone_instance_t *inst = rid_manager_get_instance_by_standard(RID_STANDARD_GB42590);
     if (inst) {
         inst->config.latitude = (float)lat;
         inst->config.longitude = (float)lon;
         rid_manager_save_all();
     }
     char resp[64];
-    snprintf(resp, sizeof(resp), "Saved: Lat:%.6f, Lon:%.6f, Mode:%d", lat, lon, mode);
+    snprintf(resp, sizeof(resp), "Saved: Lat:%.6f, Lon:%.6f", lat, lon);
     return httpd_resp_sendstr(req, resp);
 }
 
-// -------------------- 确认 OTA --------------------
-static esp_err_t confirm_ota_handler(httpd_req_t *req) {
-    if (!validate_auth(req)) {
-        httpd_resp_set_status(req, "401 Unauthorized");
-        httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"RID OTA\"");
-        return httpd_resp_sendstr(req, "Unauthorized");
+// ==================== OTA 分区信息 ====================
+static esp_err_t ota_info_get_handler(httpd_req_t *req) {
+    // 简化版，只返回当前分区信息
+    char running[16], next[16];
+
+    const esp_partition_t *part = esp_ota_get_running_partition();
+    rid_ota_get_running_partition(running, sizeof(running));
+    rid_ota_get_next_partition(next, sizeof(next));
+
+    cJSON *root = cJSON_CreateObject();
+    if (part) {
+        cJSON_AddNumberToObject(root, "partition_size", part->size);
+        cJSON_AddStringToObject(root, "partition_label", part->label);
     }
-    if (rid_ota_confirm() == ESP_OK) {
-        httpd_resp_set_type(req, "text/plain");
-        return httpd_resp_sendstr(req, "OK: Firmware confirmed valid.");
-    }
-    httpd_resp_set_status(req, "400 Bad Request");
-    return httpd_resp_sendstr(req, "No pending OTA to confirm.");
+
+    cJSON_AddStringToObject(root, "running_partition", running);
+    cJSON_AddStringToObject(root, "next_partition", next);
+    char *json = cJSON_Print(root);
+    cJSON_Delete(root);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t ret = httpd_resp_sendstr(req, json);
+    free(json);
+    return ret;
 }
 
-// -------------------- OTA 处理 --------------------
+// ==================== OTA 处理 ====================
 static esp_err_t ota_post_handler(httpd_req_t *req) {
     if (!validate_auth(req)) {
         httpd_resp_set_status(req, "401 Unauthorized");
@@ -121,169 +179,48 @@ static esp_err_t ota_post_handler(httpd_req_t *req) {
         httpd_resp_set_status(req, "500 Internal Server Error");
         return httpd_resp_sendstr(req, "HTTP receive error");
     }
-    ret = rid_ota_end_no_switch(ota_handle);  // 替换 rid_ota_end
-    // 在 ota_post_handler 中，调用 rid_ota_end_no_switch 后
-    char part[16], ver[64], build_time[64];
-    uint32_t size;
-    rid_ota_get_uploaded_info(part, sizeof(part), ver, sizeof(ver),
-                            build_time, sizeof(build_time), &size);
-    cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "partition", part);
-    cJSON_AddStringToObject(root, "version", ver);
-    cJSON_AddStringToObject(root, "build_time", build_time);
-    cJSON_AddNumberToObject(root, "size", size);
-    // 当前上传完成时间我们还没存储，暂时用 build_time 代替，或增加 upload_time 字段
-    char upload_time_str[64];
-    time_t now; time(&now);
-    struct tm tm_info; localtime_r(&now, &tm_info);
-    strftime(upload_time_str, sizeof(upload_time_str), "%Y-%m-%d %H:%M:%S", &tm_info);
-    cJSON_AddStringToObject(root, "upload_time", upload_time_str);
-    cJSON_AddStringToObject(root, "status", "Uploaded successfully, not activated");
-    char *json_str = cJSON_Print(root);
-    httpd_resp_set_type(req, "application/json");
+    ret = rid_ota_end(ota_handle);
+    s_ota_in_progress = false;
+    if (ret != ESP_OK) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        char err_msg[64];
+        snprintf(err_msg, sizeof(err_msg), "OTA finalize failed: %s", esp_err_to_name(ret));
+        return httpd_resp_sendstr(req, err_msg);
+    }
     httpd_resp_set_status(req, "200 OK");
-    esp_err_t ret2 = httpd_resp_sendstr(req, json_str);
-    free(json_str);
-    // ...
-    return ret2;
-}
-
-// -------------------- 系统信息 API --------------------
-static esp_err_t sysinfo_get_handler(httpd_req_t *req) {
-    rid_sys_info_t info;
-    rid_get_sys_info(&info);
-    cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "Chip", info.chip_model);
-    cJSON_AddStringToObject(root, "Flash", info.flash_size);
-    cJSON_AddStringToObject(root, "MAC", info.mac_addr);
-    cJSON_AddNumberToObject(root, "Uptime (s)", info.uptime_sec);
-    cJSON_AddStringToObject(root, "System Time", info.sys_time);
-    cJSON_AddNumberToObject(root, "Free Heap", info.free_heap);
-    cJSON_AddStringToObject(root, "Partition", info.partition_name);
-    char version[32];
-    snprintf(version, sizeof(version), "v1.0.0-%s %s", __DATE__, __TIME__);
-    cJSON_AddStringToObject(root, "Firmware", version);
-    char *json = cJSON_Print(root);
-    cJSON_Delete(root);
-    httpd_resp_set_type(req, "application/json");
-    esp_err_t ret = httpd_resp_sendstr(req, json);
-    free(json);
-    return ret;
-}
-
-
-// ==================== API ====================
-// API: 获取OTA信息
-static esp_err_t ota_info_get_handler(httpd_req_t *req) {
-    ota_partition_info_t infos[8];
-    int count = 0;
-    esp_err_t ret = rid_ota_get_all_partitions(infos, &count);
-    if (ret != ESP_OK) {
-        httpd_resp_set_status(req, "500 Internal Server Error");
-        return httpd_resp_sendstr(req, "{\"error\":\"Failed to get partitions\"}");
-    }
-
-    cJSON *root = cJSON_CreateObject();
-    cJSON *partitions = cJSON_CreateArray();
-    for (int i = 0; i < count; i++) {
-        cJSON *obj = cJSON_CreateObject();
-        cJSON_AddStringToObject(obj, "label", infos[i].label);
-        cJSON_AddStringToObject(obj, "version", infos[i].version);
-        cJSON_AddStringToObject(obj, "compile_time", infos[i].compile_time);
-        cJSON_AddNumberToObject(obj, "size", infos[i].size);
-        cJSON_AddBoolToObject(obj, "is_running", infos[i].is_running);
-        cJSON_AddBoolToObject(obj, "is_boot", infos[i].is_boot);
-        cJSON_AddItemToArray(partitions, obj);
-    }
-    cJSON_AddItemToObject(root, "partitions", partitions);
-
-    // 添加已上传的固件信息
-    char uploaded_part[16] = {0}, uploaded_ver[64] = {0}, uploaded_time[64] = {0};
-    uint32_t uploaded_size = 0;
-    if (rid_ota_get_uploaded_info(uploaded_part, sizeof(uploaded_part),
-                                  uploaded_ver, sizeof(uploaded_ver),
-                                  uploaded_time, sizeof(uploaded_time),
-                                  &uploaded_size) == ESP_OK) {
-        cJSON_AddStringToObject(root, "uploaded_partition", uploaded_part);
-        cJSON_AddStringToObject(root, "uploaded_version", uploaded_ver);
-        cJSON_AddStringToObject(root, "uploaded_time", uploaded_time);
-        cJSON_AddNumberToObject(root, "uploaded_size", uploaded_size);
-    } else {
-        cJSON_AddStringToObject(root, "uploaded_partition", "");
-        cJSON_AddNumberToObject(root, "uploaded_size", 0);
-    }
-
-    char *json_str = cJSON_Print(root);
-    cJSON_Delete(root);
-    httpd_resp_set_type(req, "application/json");
-    esp_err_t ret2 = httpd_resp_sendstr(req, json_str);
-    free(json_str);
-    return ret2;
-}
-
-// API: 切换激活分区
-static esp_err_t ota_switch_post_handler(httpd_req_t *req) {
-    char buf[64];
-    int len = httpd_req_recv(req, buf, sizeof(buf) - 1);
-    if (len <= 0) {
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "Empty body");
-    }
-    buf[len] = '\0';
-    cJSON *json = cJSON_Parse(buf);
-    if (!json) {
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "Invalid JSON");
-    }
-    cJSON *part = cJSON_GetObjectItem(json, "partition");
-    if (!part || !cJSON_IsString(part)) {
-        cJSON_Delete(json);
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "Missing partition");
-    }
-    const char *label = part->valuestring;
-    esp_err_t ret = rid_ota_set_boot_partition(label);
-    cJSON_Delete(json);
-    if (ret != ESP_OK) {
-        httpd_resp_set_status(req, "500 Internal Server Error");
-        char resp[64];
-        snprintf(resp, sizeof(resp), "Failed to set boot: %s", esp_err_to_name(ret));
-        return httpd_resp_sendstr(req, resp);
-    }
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_sendstr(req, "{\"status\":\"OK\"}");
-}
-
-// API: 重启
-static esp_err_t ota_reboot_post_handler(httpd_req_t *req) {
-    // 先返回响应再重启（否则连接会断开）
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_sendstr(req, "{\"status\":\"Rebooting...\"}");
-    vTaskDelay(pdMS_TO_TICKS(100));  // 等待响应发送
-    rid_ota_reboot();
+    httpd_resp_sendstr(req, "OTA succeeded. Device is rebooting...");
+    xTaskCreate(reboot_delay_task, "reboot_task", 2048, NULL, 5, NULL);
     return ESP_OK;
 }
 
-// -------------------- 路由注册 --------------------
+// ==================== 确认 OTA ====================
+static esp_err_t confirm_ota_handler(httpd_req_t *req) {
+    if (!validate_auth(req)) {
+        httpd_resp_set_status(req, "401 Unauthorized");
+        httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"RID OTA\"");
+        return httpd_resp_sendstr(req, "Unauthorized");
+    }
+    if (rid_ota_confirm() == ESP_OK) {
+        httpd_resp_set_type(req, "text/plain");
+        return httpd_resp_sendstr(req, "OK: Firmware confirmed valid.");
+    }
+    httpd_resp_set_status(req, "400 Bad Request");
+    return httpd_resp_sendstr(req, "No pending OTA to confirm.");
+}
+
+// ==================== 路由注册 ====================
 void rid_web_ota_init(void) {
     if (s_server != NULL) return;
-    
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_uri_handlers = 20;
-    config.stack_size = 8192;          // 增大堆栈
-    config.task_priority = 10;         // 提高优先级
-    config.recv_wait_timeout = 30;
-    config.send_wait_timeout = 30;
- 
-    esp_err_t ret = httpd_start(&s_server, &config);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to start HTTP server: %s", esp_err_to_name(ret));
+    config.stack_size = 8192;
+    config.task_priority = 10;
+    if (httpd_start(&s_server, &config) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to start HTTP server");
         return;
-    } else {
-        ESP_LOGI(TAG, "HTTP server started successfully");
     }
 
-    // 静态页面（首页、配置页、OTA页）
+    // 静态页面
     httpd_uri_t root = { .uri = "/", .method = HTTP_GET, .handler = serve_index_html };
     httpd_uri_t config_page = { .uri = "/config.html", .method = HTTP_GET, .handler = serve_config_html };
     httpd_uri_t ota_page = { .uri = "/ota.html", .method = HTTP_GET, .handler = serve_ota_html };
@@ -291,38 +228,36 @@ void rid_web_ota_init(void) {
     httpd_register_uri_handler(s_server, &config_page);
     httpd_register_uri_handler(s_server, &ota_page);
 
-    // ---------- API 路由（实例管理） ----------
+    // API
     httpd_uri_t api_instances = { .uri = "/api/instances", .method = HTTP_GET, .handler = instances_get_handler };
     httpd_uri_t api_instance_post = { .uri = "/api/instance", .method = HTTP_POST, .handler = instance_post_handler };
     httpd_uri_t api_instance_put = { .uri = "/api/instance", .method = HTTP_PUT, .handler = instance_put_handler };
-    httpd_uri_t api_instance_delete = { .uri = "/api/instance", .method = HTTP_DELETE, .handler = instance_delete_handler };
+    // httpd_uri_t api_instance_delete = { .uri = "/api/instance", .method = HTTP_DELETE, .handler = instance_delete_handler };
     httpd_uri_t api_instance_start = { .uri = "/api/instance/start", .method = HTTP_POST, .handler = instance_start_handler };
     httpd_uri_t api_instance_stop = { .uri = "/api/instance/stop", .method = HTTP_POST, .handler = instance_stop_handler };
+    httpd_uri_t api_activate = { .uri = "/api/instance/activate", .method = HTTP_POST, .handler = activate_by_standard_handler };
+    httpd_uri_t api_reset = { .uri = "/api/reset", .method = HTTP_POST, .handler = reset_handler };
     httpd_uri_t api_sysinfo = { .uri = "/api/sysinfo", .method = HTTP_GET, .handler = sysinfo_get_handler };
-    httpd_uri_t ota_info = { .uri = "/api/ota/info", .method = HTTP_GET, .handler = ota_info_get_handler };
-    httpd_uri_t ota_switch = { .uri = "/api/ota/switch", .method = HTTP_POST, .handler = ota_switch_post_handler };
-    httpd_uri_t ota_reboot = { .uri = "/api/ota/reboot", .method = HTTP_POST, .handler = ota_reboot_post_handler };
+    httpd_uri_t api_ota_info = { .uri = "/api/ota/info", .method = HTTP_GET, .handler = ota_info_get_handler };
 
     httpd_register_uri_handler(s_server, &api_instances);
     httpd_register_uri_handler(s_server, &api_instance_post);
     httpd_register_uri_handler(s_server, &api_instance_put);
-    httpd_register_uri_handler(s_server, &api_instance_delete);
+    // httpd_register_uri_handler(s_server, &api_instance_delete);
     httpd_register_uri_handler(s_server, &api_instance_start);
     httpd_register_uri_handler(s_server, &api_instance_stop);
+    httpd_register_uri_handler(s_server, &api_activate);
+    httpd_register_uri_handler(s_server, &api_reset);
     httpd_register_uri_handler(s_server, &api_sysinfo);
-    httpd_register_uri_handler(s_server, &ota_info);
-    httpd_register_uri_handler(s_server, &ota_switch);
-    httpd_register_uri_handler(s_server, &ota_reboot);
+    httpd_register_uri_handler(s_server, &api_ota_info);
 
-    
-    // ---------- OTA 与配置路由 ----------
+    // OTA 与配置
     httpd_uri_t ota = { .uri = "/ota", .method = HTTP_POST, .handler = ota_post_handler };
     httpd_uri_t confirm = { .uri = "/confirm_ota", .method = HTTP_GET, .handler = confirm_ota_handler };
-    httpd_uri_t ota_config = { .uri = "/config", .method = HTTP_POST, .handler = config_post_handler };
-
+    httpd_uri_t config_uri = { .uri = "/config", .method = HTTP_POST, .handler = config_post_handler };
     httpd_register_uri_handler(s_server, &ota);
     httpd_register_uri_handler(s_server, &confirm);
-    httpd_register_uri_handler(s_server, &ota_config);
+    httpd_register_uri_handler(s_server, &config_uri);
 
-    ESP_LOGI(TAG, "Web server started. Open http://192.168.4.1/ in your browser");
+    ESP_LOGI(TAG, "Web server started. Open http://192.168.4.1/");
 }

@@ -7,9 +7,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"    // 提供 SemaphoreHandle_t
 
-#ifdef __cplusplus
-extern "C" {
-#endif
 
 // ==================== 飞行模式枚举 ====================
 typedef enum {
@@ -34,9 +31,9 @@ typedef struct {
 extern rid_dynamic_config_t g_rid_config;
 extern SemaphoreHandle_t g_rid_config_mutex;
 
-#define rid_NVS_NAMESPACE "rid_cfg"
+#define RID_NVS_NAMESPACE "rid_cfg"
 #define RID_UAS_ID_MAX_LEN 20
-#define rid_SSID_MAX_LEN 32
+#define RID_SSID_MAX_LEN 32
 #define DEFAULT_WIFI_CHANNEL 6
 
 // ==================== 实例完整配置结构体 ====================
@@ -56,16 +53,22 @@ typedef struct {
     float speed_vertical;         // 垂直速度 (m/s)
     float heading;                // 航向 (度)
     uint8_t status;               // 运行状态 (0=Undeclared,1=Ground,2=Airborne,3=Emergency,4=Failure)
+    
     float operator_lat;           // 控制站纬度
     float operator_lon;           // 控制站经度
     float operator_alt;           // 控制站高度
     char operator_id[21];         // 操作员ID
-    char drone_name[21];          // 无人机名称（Self-ID）
     uint8_t operator_location_type; // 控制站位置类型 (0=Takeoff,1=Dynamic,2=Fixed)
     uint8_t category_eu;          // 运行类别 (0=Undefined,1=Open,2=Specific,3=Certified)
     uint8_t class_eu;             // 等级 (0=Undefined,1-7=Class0-6)
+    uint16_t area_count;              // 新增：区域内的航空器数量
+    uint8_t area_radius;              // 新增：区域半径 *10 (m)
+    float area_ceiling;               // 新增：区域高度上限 (m)
+    float area_floor;                 // 新增：区域高度下限 (m)
+    char drone_name[21];          // 无人机名称（Self-ID）
+    
     uint8_t height_type;          // 高度类型 (0=Over Takeoff,1=AGL)
-    char ssid[rid_SSID_MAX_LEN + 1];
+    char ssid[RID_SSID_MAX_LEN + 1];
     uint8_t channel;
     uint8_t message_counter;
     double base_latitude;          // 巡航基准纬度
@@ -120,8 +123,5 @@ void rid_config_update_position(rid_config_t *config, float lat, float lon,
 
 
                                 
-#ifdef __cplusplus
-}
-#endif
 
 #endif // RID_CONFIG_H

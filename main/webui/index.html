@@ -1,93 +1,192 @@
 <!DOCTYPE html>
 <html lang="zh">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>C-RID 模拟器 - 状态</title>
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-body{font-family:system-ui,sans-serif;background:#1a1a2e;color:#eee;padding:20px}
-.container{max-width:1200px;margin:0 auto}
-h1{font-size:1.8em;margin-bottom:20px;color:#e94560}
-h3{color:#aaa;margin:20px 0 10px;border-bottom:1px solid #333;padding-bottom:8px}
-.card{background:#16213e;border-radius:12px;padding:20px;margin-bottom:20px;box-shadow:0 4px 12px rgba(0,0,0,0.3)}
-.info-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
-.info-grid div{padding:8px 0;border-bottom:1px solid #2a2a4a}
-.info-grid label{color:#888;font-size:0.85em}
-.info-grid span{color:#eee;font-weight:500}
-.instance-card{background:#0f3460;border-radius:8px;padding:12px;margin:8px 0;border-left:4px solid #e94560;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center}
-.instance-card .info{display:flex;flex-wrap:wrap;gap:12px;font-size:0.9em}
-.instance-card .info span{margin-right:12px}
-.badge{display:inline-block;padding:2px 10px;border-radius:12px;font-size:0.8em;font-weight:bold}
-.badge-active{background:#198754;color:#fff}
-.badge-stopped{background:#dc3545;color:#fff}
-.nav-links a{color:#0d6efd;text-decoration:none;margin-right:20px;font-weight:bold}
-.nav-links a:hover{text-decoration:underline}
-</style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>C-RID 模拟器 - 状态</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: system-ui, sans-serif; background: #1a1a2e; color: #eee; padding: 20px; }
+        .container { max-width: 1200px; margin: 0 auto; }
+        h1 { font-size: 1.8em; margin-bottom: 20px; color: #e94560; }
+        h3 { color: #aaa; margin: 20px 0 10px; border-bottom: 1px solid #333; padding-bottom: 8px; }
+        .card { background: #16213e; border-radius: 12px; padding: 20px; margin-bottom: 20px; box-shadow: 0 4px 12px rgba(0,0,0,0.3); }
+        .nav-links a { color: #0d6efd; text-decoration: none; margin-right: 20px; font-weight: bold; }
+        .nav-links a:hover { text-decoration: underline; }
+        .info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+        .info-grid .item { padding: 8px; background: #0a1a2e; border-radius: 6px; }
+        .info-grid .label { color: #888; font-size: 0.85em; }
+        .info-grid .value { color: #eee; font-weight: 500; }
+        .instance-card { background: #0f3460; border-radius: 8px; padding: 16px; margin: 12px 0; border-left: 4px solid #e94560; }
+        .instance-card .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+        .instance-card .row .label { color: #888; font-size: 0.85em; }
+        .instance-card .row .value { color: #eee; }
+        .instance-card h4 { margin: 0 0 8px 0; }
+        .status-badge { float: right; font-weight: normal; font-size: 0.9em; }
+        .btn { padding: 4px 12px; border: none; border-radius: 4px; cursor: pointer; }
+        .btn-success { background: #198754; color: #fff; }
+        .btn-warning { background: #ffc107; color: #000; }
+        .btn-sm { font-size: 0.85em; }
+    </style>
 </head>
 <body>
 <div class="container">
-  <h1>🚁 C-RID 模拟器</h1>
-  <div class="nav-links">
-    <a href="/">📊 状态</a>
-    <a href="/config.html">⚙️ 配置</a>
-    <a href="/ota.html">📦 OTA</a>
-  </div>
+    <h1>🚁 C-RID 模拟器状态</h1>
+    <div class="nav-links">
+        <a href="/">📊 状态</a>
+        <a href="/config.html">⚙️ 配置</a>
+        <a href="/ota.html">📦 OTA</a>
+    </div>
 
-  <div class="card">
-    <h3>📊 系统信息</h3>
-    <div class="info-grid" id="sysInfo"></div>
-  </div>
+    <!-- 系统信息 -->
+    <div class="card">
+        <h3>📋 系统信息</h3>
+        <div id="sysInfo" class="info-grid"></div>
+    </div>
 
-  <div class="card">
-    <h3>🛸 无人机状态</h3>
-    <div id="instancesStatus"></div>
-  </div>
+    <!-- OTA 信息 -->
+    <div class="card">
+        <h3>📦 OTA 信息</h3>
+        <div id="otaInfo" class="info-grid"></div>
+    </div>
+
+    <!-- 实例列表 -->
+    <div class="card">
+        <h3>🛸 无人机实例</h3>
+        <div id="instancesContainer"></div>
+    </div>
 </div>
 
 <script>
-const api = (method, path) => fetch(path, {method}).then(r => r.json());
-
-async function loadSysInfo() {
-  try {
-    const data = await api('GET', '/api/sysinfo');
-    const container = document.getElementById('sysInfo');
-    container.innerHTML = Object.entries(data).map(([k,v]) =>
-      `<div><label>${k}</label><span>${v}</span></div>`
-    ).join('');
-  } catch(e){ console.error(e); }
-}
-
-async function loadInstancesStatus() {
-  try {
-    const data = await api('GET', '/api/instances');
-    const container = document.getElementById('instancesStatus');
-    if (!data.length) {
-      container.innerHTML = '<p style="color:#888">暂无实例</p>';
-      return;
+    // API 基础函数
+    async function fetchJSON(url) {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.json();
     }
-    container.innerHTML = data.map(inst => `
-      <div class="instance-card">
-        <div class="info">
-          <span><strong>#${inst.id}</strong></span>
-          <span>标准: ${['GB46750','GB42590','ASTM'][inst.standard]}</span>
-          <span>位置: ${inst.latitude.toFixed(6)}, ${inst.longitude.toFixed(6)}</span>
-          <span>高度: ${inst.altitude_msl.toFixed(1)}m</span>
-          <span>速度: ${inst.speed_horizontal.toFixed(1)}m/s</span>
-          <span>航向: ${inst.heading.toFixed(1)}°</span>
-        </div>
-        <div>
-          <span class="badge ${inst.active ? 'badge-active' : 'badge-stopped'}">${inst.active ? '运行中' : '已停止'}</span>
-        </div>
-      </div>
-    `).join('');
-  } catch(e){ console.error(e); }
-}
 
-// 每2秒刷新
-loadSysInfo();
-loadInstancesStatus();
-setInterval(loadInstancesStatus, 2000);
+    // 加载系统信息
+    async function loadSysInfo() {
+        try {
+            const data = await fetchJSON('/api/sysinfo');
+            const container = document.getElementById('sysInfo');
+            container.innerHTML = Object.entries(data).map(([k,v]) => `
+                <div class="item"><div class="label">${k}</div><div class="value">${v}</div></div>
+            `).join('');
+        } catch(e) {
+            document.getElementById('sysInfo').innerHTML = `<p style="color:red">加载失败: ${e.message}</p>`;
+        }
+    }
+
+    // 加载 OTA 信息
+    async function loadOtaInfo() {
+        try {
+            const data = await fetchJSON('/api/ota/info');
+            const container = document.getElementById('otaInfo');
+            const items = [
+                ['当前分区', data.running_partition],
+                ['固件版本', data.running_version],
+                ['编译时间', data.running_build_time || data.compile_time],
+                ['分区大小', data.partition_size ? (data.partition_size/1024).toFixed(1)+' KB' : 'N/A'],
+                ['下次启动', data.next_partition || 'N/A'],
+                ['已上传固件', data.uploaded_partition || '无'],
+                ['已上传大小', data.uploaded_size ? (data.uploaded_size/1024).toFixed(1)+' KB' : '无']
+            ];
+            container.innerHTML = items.map(([label, value]) => `
+                <div class="item"><div class="label">${label}</div><div class="value">${value}</div></div>
+            `).join('');
+        } catch(e) {
+            document.getElementById('otaInfo').innerHTML = `<p style="color:red">加载失败: ${e.message}</p>`;
+        }
+    }
+
+    // 加载实例列表
+    async function loadInstances() {
+        try {
+            const data = await fetchJSON('/api/instances');
+            const container = document.getElementById('instancesContainer');
+            if (!data.length) {
+                container.innerHTML = '<p>暂无实例</p>';
+                return;
+            }
+            container.innerHTML = data.map(inst => `
+                <div class="instance-card">
+                    <h4>
+                        实例 #${inst.id}
+                        <span class="status-badge" style="color:${inst.active?'#198754':'#dc3545'}">
+                            ${inst.active ? '🟢 运行中' : '🔴 已停止'}
+                        </span>
+                        <span style="margin-left:10px;font-size:0.8em;color:#aaa;">
+                            ${inst.standard===0?'GB46750':inst.standard===1?'GB42590':'ASTM'}
+                        </span>
+                    </h4>
+                    <div class="row">
+                        <div><span class="label">UAS ID</span><div class="value">${inst.uas_id}</div></div>
+                        <div><span class="label">纬度</span><div class="value">${inst.latitude.toFixed(6)}</div></div>
+                        <div><span class="label">经度</span><div class="value">${inst.longitude.toFixed(6)}</div></div>
+                        <div><span class="label">高度(MSL)</span><div class="value">${inst.altitude_msl.toFixed(1)}m</div></div>
+                        <div><span class="label">地速</span><div class="value">${inst.speed_horizontal.toFixed(1)}m/s</div></div>
+                        <div><span class="label">航向</span><div class="value">${inst.heading.toFixed(1)}°</div></div>
+                        <div><span class="label">垂直速度</span><div class="value">${inst.speed_vertical.toFixed(1)}m/s</div></div>
+                        <div><span class="label">飞行模式</span><div class="value">${['圆周','直线往返','S形搜索','悬停','随机游走'][inst.flight_mode]}</div></div>
+                    </div>
+                    <div style="margin-top:10px;">
+                        <button class="btn btn-success btn-sm start-btn" ${inst.active?'disabled':''}>启动</button>
+                        <button class="btn btn-warning btn-sm stop-btn" ${!inst.active?'disabled':''}>停止</button>
+                        <button class="btn btn-primary btn-sm activate-btn" onclick="activateStandard(${inst.standard})">切换到此标准</button>
+                    </div>
+                </div>
+            `).join('');
+
+            // 绑定启动/停止事件
+            document.querySelectorAll('.start-btn').forEach(btn => {
+                btn.onclick = async function() {
+                    const id = this.closest('.instance-card').dataset.id;
+                    try {
+                        await fetch(`/api/instance/start?id=${id}`, { method: 'POST' });
+                        loadInstances();
+                    } catch(e) { alert('启动失败'); }
+                };
+            });
+            document.querySelectorAll('.stop-btn').forEach(btn => {
+                btn.onclick = async function() {
+                    const id = this.closest('.instance-card').dataset.id;
+                    try {
+                        await fetch(`/api/instance/stop?id=${id}`, { method: 'POST' });
+                        loadInstances();
+                    } catch(e) { alert('停止失败'); }
+                };
+            });
+        } catch(e) {
+            container.innerHTML = `<p style="color:red">加载失败: ${e.message}</p>`;
+        }
+    }
+
+    // 激活指定标准
+    async function activateStandard(standard) {
+        try {
+            const res = await fetch(`/api/instance/activate?standard=${standard}`, { method: 'POST' });
+            if (res.ok) {
+                loadInstances();
+            } else {
+                alert('激活失败');
+            }
+        } catch(e) { alert('激活失败'); }
+    }
+
+    // 定时刷新（每10秒）
+    function init() {
+        loadSysInfo();
+        loadOtaInfo();
+        loadInstances();
+        setInterval(() => {
+            loadSysInfo();
+            loadOtaInfo();
+            loadInstances();
+        }, 10000);
+    }
+
+    init();
 </script>
 </body>
 </html>

@@ -96,7 +96,7 @@ esp_err_t rid_nvs_init(void) {
 
 esp_err_t rid_nvs_load_config(rid_dynamic_config_t *cfg) {
     nvs_handle_t handle;
-    esp_err_t err = nvs_open(rid_NVS_NAMESPACE, NVS_READONLY, &handle);
+    esp_err_t err = nvs_open(RID_NVS_NAMESPACE, NVS_READONLY, &handle);
     if (err != ESP_OK) {
         cfg->init_lat = 23.14287;
         cfg->init_lon = 113.26026;
@@ -124,7 +124,7 @@ esp_err_t rid_nvs_load_config(rid_dynamic_config_t *cfg) {
 
 esp_err_t rid_nvs_save_config(const rid_dynamic_config_t *cfg) {
     nvs_handle_t handle;
-    esp_err_t err = nvs_open(rid_NVS_NAMESPACE, NVS_READWRITE, &handle);
+    esp_err_t err = nvs_open(RID_NVS_NAMESPACE, NVS_READWRITE, &handle);
     if (err != ESP_OK) return err;
     err = nvs_set_blob(handle, "config_blob", cfg, sizeof(rid_dynamic_config_t));
     if (err == ESP_OK) {
@@ -152,7 +152,7 @@ void rid_config_init_default(rid_config_t *config) {
     // UAS ID（带 MAC 后缀）
     char mac_suffix[5];
     snprintf(mac_suffix, sizeof(mac_suffix), "%02X%02X", config->mac_address[4], config->mac_address[5]);
-    snprintf(config->uas_id, sizeof(config->uas_id), "ESP32-rid-%s", mac_suffix);
+    snprintf(config->uas_id, sizeof(config->uas_id), "ESP32-RID-%s", mac_suffix);
     
     // 通用字段默认值
     config->id_type = 1;           // Serial Number
@@ -172,7 +172,11 @@ void rid_config_init_default(rid_config_t *config) {
     snprintf(config->drone_name, sizeof(config->drone_name), "ESP32-DRONE");
     config->operator_location_type = 1;  // Dynamic (GNSS)
     config->category_eu = 1;       // Open category
-    config->class_eu = 0;          // Undefined class
+    config->class_eu = 0;          // Undefined class    
+    config->area_count = 1;
+    config->area_radius = 100;            // 100m (因为 *10)
+    config->area_ceiling = 100.0f;
+    config->area_floor = 50.0f;
     config->height_type = 0;       // Over takeoff
     snprintf(config->ssid, sizeof(config->ssid), "ESP32-RID-%s", mac_suffix);
     config->channel = DEFAULT_WIFI_CHANNEL;
@@ -180,8 +184,8 @@ void rid_config_init_default(rid_config_t *config) {
     config->base_latitude = config->latitude;
     config->base_longitude = config->longitude;
     config->base_altitude_msl = config->altitude_msl;
-    config->patrol_radius_lat = 0.00005f;
-    config->patrol_radius_lon = 0.00004f;
+    config->patrol_radius_lat = 0.0005f;
+    config->patrol_radius_lon = 0.0004f;
     config->patrol_speed = 0.2f;
     config->time_counter = 0.0f;
     config->flight_mode = FLIGHT_MODE_CIRCLE;
@@ -212,9 +216,4 @@ void rid_config_update_position(rid_config_t *config, float lat, float lon,
     config->speed_horizontal = speed_h;
     config->speed_vertical = speed_v;
     config->heading = heading;
-    
-    if ((s_update_count % 10U) == 1U) {
-        ESP_LOGI(TAG, "Position updated: %.6f, %.6f, Alt: %.2fm, Hdg: %.1f",
-                 config->latitude, config->longitude, config->altitude_msl, config->heading);
-    }
 }
